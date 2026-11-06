@@ -1,9 +1,9 @@
 // Guarda el editor, Mi negocio y la tienda para que funcionen sin internet.
 // Archivos del sitio: primero la red (para recibir mejoras) y si no hay conexión, la copia guardada.
 // Letras y librerías externas: la copia guardada y se actualiza en segundo plano.
-const CACHE = 'sublima-facil-v4';
+const CACHE = 'sublima-facil-v5';
 const PRECACHE = [
-  './', './index.html', './manifest.webmanifest', './icon.svg', './perfiles/color-make-inks.icc',
+  './', './index.html', './manifest.webmanifest', './icon.svg', './perfiles/color-make-inks.js',
   './erp/', './erp/index.html', './erp/app.js', './erp/styles.css',
   './tienda/', './tienda/index.html', './tienda/app.js', './tienda/styles.css', './tienda/catalogo.json',
 ];

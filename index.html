@@ -2713,7 +2713,8 @@ $('printBoost').onchange = e => { settings.printBoost = +e.target.value; saveSet
 /* ---------- Perfil de color (ICC) de la impresora ---------- */
 // Los colores del diseño (sRGB) se pasan a Lab y con la tabla del perfil (B2A) a los valores
 // que necesita la impresora con esas tintas. Todo se resume en una tabla 3D de ICC_N puntos por canal.
-const ICC_BUILTIN = { colormake: { name: 'Color Make Inks', url: 'perfiles/color-make-inks.icc' } };
+// El perfil va dentro de un script (no se lee el .icc con fetch) para que funcione también al abrir el editor como archivo
+const ICC_BUILTIN = { colormake: { name: 'Color Make Inks', url: 'perfiles/color-make-inks.js' } };
 const ICC_N = 33;
 let iccLut = null, iccVer = 0, iccLoading = Promise.resolve();
 
@@ -2800,9 +2801,11 @@ function loadIcc() {
       if (!c) throw new Error('No hay un perfil cargado; vuelve a cargarlo.');
       buf = c.data; name = c.name;
     } else {
-      const r = await fetch(ICC_BUILTIN[id].url).catch(() => null);
-      if (!r || !r.ok) throw new Error('No se pudo descargar el perfil. Revisa tu conexión.');
-      buf = await r.arrayBuffer(); name = ICC_BUILTIN[id].name;
+      const msg = 'No se pudo cargar el perfil. Revisa tu conexión.';
+      await loadScript(ICC_BUILTIN[id].url, 'ICC_DATA', msg);
+      const b64 = window.ICC_DATA?.[id];
+      if (!b64) throw new Error(msg);
+      buf = Uint8Array.from(atob(b64), ch => ch.charCodeAt(0)).buffer; name = ICC_BUILTIN[id].name;
     }
     iccLut = buildIccLut(parseIcc(buf, settings.iccIntent)); iccVer++;
     $('iccNote').textContent = `✔ Perfil “${name}” activo al imprimir y descargar. En la impresora apaga su ajuste de color (ICM / “Sin corrección de color”) para no corregir dos veces.`;
@@ -2811,7 +2814,7 @@ function loadIcc() {
 // Antes de imprimir: espera el perfil y avisa si no se pudo usar
 async function iccOk() {
   await iccLoading;
-  if (settings.icc && !iccLut) { toast('El perfil de color no está listo: ' + $('iccNote').textContent.replace('⚠ ', ''), 'bad'); return false; }
+  if (settings.icc && !iccLut) { toast(`No se pudo usar el perfil de color (${$('iccNote').textContent.replace('⚠ ', '')}). Para imprimir sin él, elige “Sin perfil” en Guardar.`, 'bad'); return false; }
   return true;
 }
 const iccChanged = () => { saveSettings(); loadIcc().then(() => { if ($('sheetDlg').open && iccLut) { rebuildPiece(); updateSheet(); } }); };
@@ -2832,11 +2835,12 @@ $('iccFile').onchange = async e => {
     toast(`Perfil “${name}” cargado.`);
   } catch (err) { toast(err.message || 'No se pudo leer el perfil.', 'bad'); }
 };
-idb.get('kv', 'iccCustom').catch(() => null).then(c => {
+// Al abrir: si la base del navegador no responde en 3 s, se sigue sin "Mi perfil" (para no trabar la impresión)
+iccLoading = Promise.race([idb.get('kv', 'iccCustom'), new Promise(r => setTimeout(r, 3000))]).catch(() => null).then(c => {
   if (c) { $('iccCustomOpt').hidden = false; $('iccCustomOpt').textContent = c.name; }
   else if (settings.icc === 'custom') settings.icc = '';
   $('iccSel').value = settings.icc;
-  loadIcc();
+  return loadIcc();
 });
 
 async function openSheet() {
