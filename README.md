@@ -31,6 +31,7 @@ El editor se puede **instalar como app** (botón "⬇ Instalar app") y funciona 
 - **Nombres en lote**: una pieza por nombre, en las hojas que hagan falta.
 - **Hoja combinada**: varios diseños distintos (de cualquier producto) en la misma hoja para ahorrar papel.
 - Ajuste de color al imprimir para compensar que la sublimación sale más apagada.
+- **Perfil de color de la impresora** (ICC RGB versión 2): viene el de Color Make Inks y se puede cargar otro. Se aplica al imprimir y descargar; en la impresora hay que apagar su propio ajuste de color.
 - PNG a 300 DPI con la medida real. Al imprimir elige **Escala 100 % / Tamaño real**.
 
 **Para el cliente**

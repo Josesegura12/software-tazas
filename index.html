@@ -497,6 +497,19 @@
         <option value="15">Medio (+15 %)</option>
         <option value="25">Fuerte (+25 %)</option>
       </select>
+      <label class="f">Perfil de color de la impresora</label>
+      <select id="iccSel" title="Convierte los colores del diseño al perfil de tu impresora y tus tintas al imprimir o descargar">
+        <option value="">Sin perfil (tal cual)</option>
+        <option value="colormake">Color Make Inks</option>
+        <option value="custom" id="iccCustomOpt" hidden>Mi perfil</option>
+      </select>
+      <select id="iccIntent" title="Perceptual cuida el aspecto general (fotos); colorimétrico respeta los colores exactos que sí caben (logos)">
+        <option value="0">Perceptual (fotos)</option>
+        <option value="1">Colorimétrico relativo (logos)</option>
+      </select>
+      <button id="iccLoad" class="btn">📂 Cargar otro perfil (.icc)</button>
+      <input type="file" id="iccFile" accept=".icc,.icm" hidden>
+      <p class="note" id="iccNote"></p>
       <button id="btnPrint" class="btn primary">🖨 Editor de impresión</button>
       <button id="btnMock" class="btn">👁 Ver en el producto</button>
       <button id="btnDownload" class="btn">⬇ Descargar PNG (1 pieza)</button>
@@ -899,7 +912,7 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
 const settings = Object.assign(
-  { bleedMm: 2, guideOpacity: 50, guides: true, fitMode: 'auto', printBoost: 0, paper: 'a4', orient: 'auto', gap: 0.2, marks: true },
+  { bleedMm: 2, guideOpacity: 50, guides: true, fitMode: 'auto', printBoost: 0, icc: 'colormake', iccIntent: 0, paper: 'a4', orient: 'auto', gap: 0.2, marks: true },
   store.get('sf_settings', {}));
 const saveSettings = () => store.set('sf_settings', settings);
 
@@ -2547,7 +2560,7 @@ function download(blob, name) {
 const needDesign = () => { if (layers.length) return true; toast('Primero sube una imagen.', 'warn'); return false; };
 
 $('btnDownload').onclick = async () => {
-  if (!needDesign()) return;
+  if (!needDesign() || !(await iccOk())) return;
   const m = $('mirror').checked;
   download(await toPng(printCanvas({ mirror: m })), `${fileName()}_${fmt(tpl.w)}x${fmt(tpl.h)}cm${m ? '_espejo' : ''}.png`);
 };
@@ -2684,18 +2697,150 @@ function rebuildPiece() { sheetPiece = printCanvas({ mirror: $('sheetMirror').ch
 // La pieza que va a la impresora: igual que el diseño, con el ajuste de color para sublimar si se eligió
 function printCanvas(opts) {
   const c = exportCanvas(opts), k = settings.printBoost;
-  if (!k) return c;
+  if (!k) { if (iccLut) applyIcc(c, iccLut); return c; }
   const out = document.createElement('canvas'); out.width = c.width; out.height = c.height;
   const x = out.getContext('2d');
   x.filter = `saturate(${100 + k * 1.6}%) contrast(${100 + k * 0.6}%) brightness(${100 + k * 0.25}%)`;
   x.drawImage(c, 0, 0);
+  if (iccLut) applyIcc(out, iccLut);
   return out;
 }
+// Cambia cuando cambia el color de impresión (para rehacer las piezas ya preparadas)
+const printKey = () => `${settings.printBoost}|${iccLut ? iccVer : 0}`;
 $('printBoost').value = settings.printBoost;
 $('printBoost').onchange = e => { settings.printBoost = +e.target.value; saveSettings(); if ($('sheetDlg').open) { rebuildPiece(); updateSheet(); } };
 
-function openSheet() {
-  if (!needDesign()) return;
+/* ---------- Perfil de color (ICC) de la impresora ---------- */
+// Los colores del diseño (sRGB) se pasan a Lab y con la tabla del perfil (B2A) a los valores
+// que necesita la impresora con esas tintas. Todo se resume en una tabla 3D de ICC_N puntos por canal.
+const ICC_BUILTIN = { colormake: { name: 'Color Make Inks', url: 'perfiles/color-make-inks.icc' } };
+const ICC_N = 33;
+let iccLut = null, iccVer = 0, iccLoading = Promise.resolve();
+
+// Lee la tabla B2A (lut8 o lut16, perfiles ICC versión 2) del perfil
+function parseIcc(buf, intent) {
+  const dv = new DataView(buf), str = (o, n) => String.fromCharCode(...new Uint8Array(buf, o, n));
+  if (buf.byteLength < 132 || str(36, 4) !== 'acsp') throw new Error('El archivo no es un perfil de color ICC.');
+  if (str(16, 4) !== 'RGB ') throw new Error('El perfil debe ser RGB: el navegador manda colores RGB a la impresora.');
+  const pcs = str(20, 4), tags = {};
+  for (let i = 0, n = dv.getUint32(128); i < n; i++) { const o = 132 + 12 * i; tags[str(o, 4)] = dv.getUint32(o + 4); }
+  const off = tags['B2A' + intent] ?? tags.B2A0;
+  if (off === undefined) throw new Error('El perfil no trae la tabla para imprimir (B2A).');
+  const type = str(off, 4), lut16 = type === 'mft2';
+  if (!lut16 && type !== 'mft1') throw new Error('Este tipo de perfil no es compatible; usa uno ICC versión 2.');
+  if (dv.getUint8(off + 8) !== 3 || dv.getUint8(off + 9) !== 3) throw new Error('El perfil debe tener 3 canales de entrada y 3 de salida.');
+  const g = dv.getUint8(off + 10), mat = Array.from({ length: 9 }, (_, i) => dv.getInt32(off + 12 + 4 * i) / 65536);
+  let p = off + 48;
+  const nIn = lut16 ? dv.getUint16(p) : 256, nOut = lut16 ? dv.getUint16(p + 2) : 256, size = lut16 ? 2 : 1, max = lut16 ? 65535 : 255;
+  if (lut16) p += 4;
+  const read = count => { const a = new Float32Array(count); for (let i = 0; i < count; i++, p += size) a[i] = (lut16 ? dv.getUint16(p) : dv.getUint8(p)) / max; return a; };
+  const inT = [read(nIn), read(nIn), read(nIn)], clut = read(g ** 3 * 3), outT = [read(nOut), read(nOut), read(nOut)];
+  return { pcs, lut16, mat, inT, clut, outT, g };
+}
+
+function buildIccLut(p) {
+  const N = ICC_N, lut = new Uint8Array(N ** 3 * 3), g = p.g, c = p.clut;
+  const lin = v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  const curve = (t, v) => { const x = Math.min(1, Math.max(0, v)) * (t.length - 1), i = Math.min(t.length - 2, x | 0); return t[i] + (t[i + 1] - t[i]) * (x - i); };
+  const f = t => t > 216 / 24389 ? Math.cbrt(t) : (24389 / 27 * t + 16) / 116;
+  let o = 0;
+  for (let ri = 0; ri < N; ri++) for (let gi = 0; gi < N; gi++) for (let bi = 0; bi < N; bi++) {
+    // sRGB → XYZ (D50, adaptación Bradford)
+    const R = lin(ri / (N - 1)), G = lin(gi / (N - 1)), Bl = lin(bi / (N - 1));
+    const X = 0.4360747 * R + 0.3850649 * G + 0.1430804 * Bl, Y = 0.2225045 * R + 0.7168786 * G + 0.0606169 * Bl, Z = 0.0139322 * R + 0.0971045 * G + 0.7141733 * Bl;
+    let v;
+    if (p.pcs === 'Lab ') {
+      const fx = f(X / 0.9642), fy = f(Y), fz = f(Z / 0.8249), L = 116 * fy - 16, a = 500 * (fx - fy), b = 200 * (fy - fz);
+      v = p.lut16 ? [L / 100 * 65280 / 65535, (a + 128) * 256 / 65535, (b + 128) * 256 / 65535] : [L / 100, (a + 128) / 255, (b + 128) / 255];
+    } else {
+      const m = p.mat;
+      v = [m[0] * X + m[1] * Y + m[2] * Z, m[3] * X + m[4] * Y + m[5] * Z, m[6] * X + m[7] * Y + m[8] * Z].map(t => t * 32768 / 65535);
+    }
+    // curvas de entrada → tabla 3D (interpolación trilineal) → curvas de salida
+    const x = v.map((t, k) => curve(p.inT[k], t) * (g - 1)), i = x.map(t => Math.min(g - 2, Math.floor(t))), fr = x.map((t, k) => t - i[k]);
+    for (let k = 0; k < 3; k++) {
+      let s = 0;
+      for (let d = 0; d < 8; d++) {
+        const a = d >> 2 & 1, b = d >> 1 & 1, e = d & 1;
+        s += (a ? fr[0] : 1 - fr[0]) * (b ? fr[1] : 1 - fr[1]) * (e ? fr[2] : 1 - fr[2]) * c[(((i[0] + a) * g + i[1] + b) * g + i[2] + e) * 3 + k];
+      }
+      lut[o++] = Math.round(curve(p.outT[k], s) * 255);
+    }
+  }
+  return lut;
+}
+
+function applyIcc(canvas, lut) {
+  const x = canvas.getContext('2d'), img = x.getImageData(0, 0, canvas.width, canvas.height), d = img.data;
+  const N = ICC_N, s = (N - 1) / 255, dr = N * N * 3, dg = N * 3;
+  for (let p = 0; p < d.length; p += 4) {
+    const r = d[p] * s, g = d[p + 1] * s, b = d[p + 2] * s;
+    const r0 = Math.min(N - 2, r | 0), g0 = Math.min(N - 2, g | 0), b0 = Math.min(N - 2, b | 0), fr = r - r0, fg = g - g0, fb = b - b0;
+    const q = r0 * dr + g0 * dg + b0 * 3;
+    for (let k = 0; k < 3; k++) {
+      const i = q + k;
+      const c00 = lut[i] + (lut[i + 3] - lut[i]) * fb, c01 = lut[i + dg] + (lut[i + dg + 3] - lut[i + dg]) * fb;
+      const c10 = lut[i + dr] + (lut[i + dr + 3] - lut[i + dr]) * fb, c11 = lut[i + dr + dg] + (lut[i + dr + dg + 3] - lut[i + dr + dg]) * fb;
+      const c0 = c00 + (c01 - c00) * fg, c1 = c10 + (c11 - c10) * fg;
+      d[p + k] = c0 + (c1 - c0) * fr + 0.5;
+    }
+  }
+  x.putImageData(img, 0, 0);
+}
+
+function loadIcc() {
+  const id = settings.icc;
+  iccLut = null; $('iccIntent').disabled = !id;
+  if (!id) { $('iccNote').textContent = 'Los colores se mandan a la impresora tal cual.'; return iccLoading = Promise.resolve(); }
+  $('iccNote').textContent = 'Cargando perfil…';
+  return iccLoading = (async () => {
+    let buf, name;
+    if (id === 'custom') {
+      const c = await idb.get('kv', 'iccCustom');
+      if (!c) throw new Error('No hay un perfil cargado; vuelve a cargarlo.');
+      buf = c.data; name = c.name;
+    } else {
+      const r = await fetch(ICC_BUILTIN[id].url).catch(() => null);
+      if (!r || !r.ok) throw new Error('No se pudo descargar el perfil. Revisa tu conexión.');
+      buf = await r.arrayBuffer(); name = ICC_BUILTIN[id].name;
+    }
+    iccLut = buildIccLut(parseIcc(buf, settings.iccIntent)); iccVer++;
+    $('iccNote').textContent = `✔ Perfil “${name}” activo al imprimir y descargar. En la impresora apaga su ajuste de color (ICM / “Sin corrección de color”) para no corregir dos veces.`;
+  })().catch(err => { iccLut = null; $('iccNote').textContent = '⚠ ' + err.message; });
+}
+// Antes de imprimir: espera el perfil y avisa si no se pudo usar
+async function iccOk() {
+  await iccLoading;
+  if (settings.icc && !iccLut) { toast('El perfil de color no está listo: ' + $('iccNote').textContent.replace('⚠ ', ''), 'bad'); return false; }
+  return true;
+}
+const iccChanged = () => { saveSettings(); loadIcc().then(() => { if ($('sheetDlg').open && iccLut) { rebuildPiece(); updateSheet(); } }); };
+$('iccIntent').value = settings.iccIntent;
+$('iccSel').onchange = e => { settings.icc = e.target.value; iccChanged(); };
+$('iccIntent').onchange = e => { settings.iccIntent = +e.target.value; iccChanged(); };
+$('iccLoad').onclick = () => $('iccFile').click();
+$('iccFile').onchange = async e => {
+  const file = e.target.files[0]; e.target.value = '';
+  if (!file) return;
+  try {
+    const data = await file.arrayBuffer();
+    parseIcc(data, settings.iccIntent);   // revisa que sirva antes de guardarlo
+    const name = file.name.replace(/\.ic[cm]$/i, '');
+    await idb.put('kv', { name, data }, 'iccCustom');
+    $('iccCustomOpt').hidden = false; $('iccCustomOpt').textContent = name;
+    settings.icc = 'custom'; $('iccSel').value = 'custom'; iccChanged();
+    toast(`Perfil “${name}” cargado.`);
+  } catch (err) { toast(err.message || 'No se pudo leer el perfil.', 'bad'); }
+};
+idb.get('kv', 'iccCustom').catch(() => null).then(c => {
+  if (c) { $('iccCustomOpt').hidden = false; $('iccCustomOpt').textContent = c.name; }
+  else if (settings.icc === 'custom') settings.icc = '';
+  $('iccSel').value = settings.icc;
+  loadIcc();
+});
+
+async function openSheet() {
+  if (!needDesign() || !(await iccOk())) return;
   $('sheetMirror').checked = $('mirror').checked;
   $('sheetPaper').value = settings.paper; $('sheetOrient').value = settings.orient;
   $('sheetGap').value = settings.gap; $('sheetMarks').checked = settings.marks;
@@ -2863,9 +3008,9 @@ async function updateComb() {
   const gap = Math.max(+settings.gap || 0, settings.marks ? 0.7 : 0.2);
   const pieces = [];
   for (const it of comb.items) {
-    if (!it.canvas || it.mirror !== mirror || it.boost !== settings.printBoost) {
+    if (!it.canvas || it.mirror !== mirror || it.key !== printKey()) {
       it.canvas = it.doc ? await pieceFromDoc(it.doc, mirror) : printCanvas({ mirror });
-      it.mirror = mirror; it.boost = settings.printBoost;
+      it.mirror = mirror; it.key = printKey();
       it.wcm = px2cm(it.canvas.width); it.hcm = px2cm(it.canvas.height);
     }
     for (let q = 0; q < it.qty; q++) pieces.push({ canvas: it.canvas, wcm: it.wcm, hcm: it.hcm, bleedCm: it.bleedCm });
