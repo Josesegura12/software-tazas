@@ -2679,6 +2679,18 @@ function updateSheet() {
   const pc = pv.getContext('2d');
   pc.imageSmoothingQuality = 'high';
   pc.drawImage(sheetCanvas, 0, 0, pv.width, pv.height);
+  if (!sheetL.n) {
+    // Que se vea por qué la hoja está vacía, no solo una hoja en blanco
+    const pw = px2cm(PW + 2 * B), ph = px2cm(PH + 2 * B), P = sheetL.paper;
+    const grande = Object.values(PAPERS).find(x => Math.min(x.w, x.h) >= Math.min(pw, ph) && Math.max(x.w, x.h) >= Math.max(pw, ph));
+    pc.fillStyle = '#c62828'; pc.textAlign = 'center'; pc.textBaseline = 'middle';
+    pc.font = '800 46px Montserrat, sans-serif';
+    pc.fillText('No cabe en esta hoja', pv.width / 2, pv.height / 2 - 110);
+    pc.fillStyle = '#333'; pc.font = '600 28px Montserrat, sans-serif';
+    pc.fillText(`La pieza mide ${fmt(pw)} × ${fmt(ph)} cm`, pv.width / 2, pv.height / 2 - 30);
+    pc.fillText(`y la hoja ${P.name}, ${fmt(P.w)} × ${fmt(P.h)} cm.`, pv.width / 2, pv.height / 2 + 12);
+    pc.fillText(grande ? `Usa hoja ${grande.name} o achica la plantilla.` : 'Achica la plantilla.', pv.width / 2, pv.height / 2 + 80);
+  }
   $('sheetNav').hidden = pages < 2;
   $('sheetPageInfo').textContent = `Hoja ${sheetPage + 1} de ${pages}`;
   const orient = sheetL.o === 'v' ? 'vertical' : 'horizontal';
