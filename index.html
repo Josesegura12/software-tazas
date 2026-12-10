@@ -512,6 +512,10 @@
       <p class="note" id="iccNote"></p>
       <button id="btnPrint" class="btn primary">🖨 Editor de impresión</button>
       <button id="btnMock" class="btn">👁 Ver en el producto</button>
+      <div class="row r2">
+        <button id="btnCola" class="btn" title="Guarda este diseño en la hoja de impresión; luego haz otro y agrégalo también">➕ Agregar a la hoja</button>
+        <button id="btnColaVer" class="btn" title="Imprimir juntos todos los diseños agregados">🧾 Ver hoja (<span id="colaN">0</span>)</button>
+      </div>
       <button id="btnDownload" class="btn">⬇ Descargar PNG (1 pieza)</button>
       <button id="btnQuote" class="btn" title="Guarda el diseño y abre una cotización en Mi negocio">💲 Cotizar este diseño</button>
       <p class="note">Se guarda a 300 DPI con la medida exacta del producto.</p>
@@ -633,6 +637,10 @@
     <div>
       <div id="combList"></div>
       <select id="combAdd" style="margin-top:6px"></select>
+      <div class="row r2" style="margin-top:6px">
+        <button class="btn" id="combActual" type="button">➕ Agregar el diseño actual</button>
+        <button class="btn" id="combVaciar" type="button" style="color:var(--bad)">Vaciar hoja</button>
+      </div>
       <p id="combInfo" class="note" style="font-weight:600;color:var(--text)"></p>
       <p class="note">Usa la hoja, la orientación, el espejo y las marcas de corte del editor de impresión.</p>
       <div class="actions" style="flex-direction:column">
@@ -3079,15 +3087,26 @@ function renderCombList() {
     row.querySelector('b').textContent = it.name;
     row.querySelector('.note').textContent = it.wcm ? `${it.wcm.toFixed(1)} × ${it.hcm.toFixed(1)} cm` : '';
     const qty = row.querySelector('input'); qty.value = it.qty;
-    qty.onchange = () => { it.qty = Math.max(0, Math.round(+qty.value || 0)); updateComb(); };
-    row.querySelector('button').onclick = () => { comb.items.splice(i, 1); updateComb(); };
+    qty.onchange = () => {
+      it.qty = Math.max(0, Math.round(+qty.value || 0));
+      const c = it.colaId && cola.find(x => x.id === it.colaId);
+      if (c) { c.qty = it.qty; guardarCola(); mostrarCola(); }
+      updateComb();
+    };
+    row.querySelector('button').onclick = () => {
+      comb.items.splice(i, 1);
+      if (it.colaId) { cola = cola.filter(x => x.id !== it.colaId); guardarCola(); mostrarCola(); }
+      updateComb();
+    };
     list.appendChild(row);
   });
 }
 
 async function openComb() {
-  if (!needDesign()) return;
-  comb.items = [{ name: `Diseño actual (${tpl.name})`, qty: 1, bleedCm: px2cm(B) }];
+  if (!cola.length && !needDesign()) return;
+  comb.items = cola.length
+    ? cola.map(c => ({ name: c.name, doc: c.doc, qty: c.qty, bleedCm: px2cm(B), colaId: c.id }))
+    : [{ name: `Diseño actual (${tpl.name})`, qty: 1, bleedCm: px2cm(B) }];
   comb.page = 0;
   const sel_ = $('combAdd');
   sel_.innerHTML = '<option value="">+ Agregar un diseño guardado…</option>';
@@ -3111,6 +3130,43 @@ $('combAdd').onchange = e => {
 $('btnComb').onclick = openComb;
 $('combClose').onclick = () => $('combDlg').close();
 $('combDlg').addEventListener('close', () => { comb.items = []; comb.pages = []; });
+
+/* Hoja de impresión: se van agregando diseños (por ejemplo, varias plumas distintas) y se imprimen juntos */
+let cola = [];
+const guardarCola = () => idb.put('kv', cola, 'cola').catch(() => {});
+function mostrarCola() {
+  const n = cola.reduce((a, c) => a + c.qty, 0);
+  $('colaN').textContent = n;
+  $('btnColaVer').classList.toggle('on', n > 0);
+}
+function agregarACola() {
+  if (!needDesign()) return null;
+  const textos = layers.filter(l => l.type === 'text').map(l => l.text.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const item = { id: 'c' + Date.now() + Math.random().toString(36).slice(2, 5), name: `${tpl.name}${textos.length ? ' · ' + textos[0].slice(0, 24) : ''} #${cola.length + 1}`, doc: docData(), qty: 1 };
+  cola.push(item); guardarCola(); mostrarCola();
+  return item;
+}
+$('btnCola').onclick = () => {
+  if (!agregarACola()) return;
+  toast(`Agregado a la hoja (${$('colaN').textContent}). Cambia la imagen o el texto y agrega el siguiente.`);
+};
+$('btnColaVer').onclick = () => {
+  if (!cola.length) { toast('La hoja está vacía: usa "➕ Agregar a la hoja" con cada diseño.', 'warn'); return; }
+  openComb();
+};
+$('combActual').onclick = () => {
+  const it = agregarACola();
+  if (!it) return;
+  comb.items.push({ name: it.name, doc: it.doc, qty: 1, bleedCm: px2cm(B), colaId: it.id });
+  busy(updateComb);
+};
+$('combVaciar').onclick = () => {
+  if (!confirm('¿Quitar todos los diseños de la hoja?')) return;
+  cola = []; guardarCola(); mostrarCola();
+  comb.items = comb.items.filter(it => !it.colaId);
+  busy(updateComb);
+};
+idb.get('kv', 'cola').then(c => { if (Array.isArray(c)) { cola = c; mostrarCola(); } }).catch(() => {});
 $('combPrev').onclick = () => { if (comb.page > 0) { comb.page--; updateComb(); } };
 $('combNext').onclick = () => { if (comb.page < comb.pages.length - 1) { comb.page++; updateComb(); } };
 async function combPngs() {
