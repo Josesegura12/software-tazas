@@ -517,6 +517,7 @@
         <button id="btnColaVer" class="btn" title="Imprimir juntos todos los diseños agregados">🧾 Ver hoja (<span id="colaN">0</span>)</button>
       </div>
       <button id="btnDownload" class="btn">⬇ Descargar PNG (1 pieza)</button>
+      <button id="btnPruebaColor" class="btn" title="Imprime 4 versiones de una carta de colores para elegir el ajuste que más se parece a la pantalla">🎨 Hoja de prueba de color</button>
       <button id="btnQuote" class="btn" title="Guarda el diseño y abre una cotización en Mi negocio">💲 Cotizar este diseño</button>
       <p class="note">Se guarda a 300 DPI con la medida exacta del producto.</p>
     </section>
@@ -615,6 +616,44 @@
           <li>Presiona <b>Aceptar</b>: queda como predeterminado para todo lo que imprimas.</li>
         </ol>
       </details>
+    </div>
+  </div>
+</dialog>
+
+<!-- Hoja de prueba de color -->
+<dialog id="pcDlg" class="wide">
+  <div class="dlg-head">
+    <div><h3>Hoja de prueba de color</h3><span class="note">Una hoja con la misma carta de colores en 4 ajustes. Imprímela, plánchala en tu producto o en tela blanca, y elige la que se parezca más a la pantalla.</span></div>
+    <button class="x" id="pcClose" title="Cerrar">✕</button>
+  </div>
+  <div class="split">
+    <div class="pv-wrap"><canvas id="pcPv"></canvas></div>
+    <div>
+      <p class="note" style="color:var(--text)"><b>Lo que ves aquí es como deben quedar los colores.</b> Cada fila va a la impresora con un ajuste distinto:</p>
+      <ul class="note" style="padding-left:18px;line-height:1.7">
+        <li><b>A</b> · Sin perfil (tal cual)</li>
+        <li><b>B</b> · Perfil de color, modo fotos</li>
+        <li><b>C</b> · Perfil de color, modo colores exactos</li>
+        <li><b>D</b> · Perfil de color, modo fotos + avivar medio</li>
+      </ul>
+      <details class="note" open>
+        <summary><b>Antes de imprimir, en la impresora (Preferencias de impresión):</b></summary>
+        <ol style="padding-left:18px;margin:6px 0;line-height:1.6">
+          <li>Calidad <b>Alta</b> y el papel que pida tu perfil (por lo general <b>Papel fotográfico / Premium Glossy</b>).</li>
+          <li>En <b>Más opciones → Corrección del color</b>: <b>Personalizado → Avanzado →</b> <b>"Sin ajuste de color"</b> (u "ICM: Desactivado").</li>
+          <li>Escala <b>100 %</b>. Al planchar, usa tu tiempo y temperatura de siempre.</li>
+        </ol>
+      </details>
+      <div class="actions" style="flex-direction:column">
+        <button class="btn primary" id="pcPrint">🖨 Imprimir hoja de prueba</button>
+        <button class="btn" id="pcDownload">⬇ Descargar (PNG)</button>
+      </div>
+      <label class="f" style="margin-top:14px">Después de planchar, ¿cuál se parece más?</label>
+      <div class="row r4">
+        <button class="btn" data-pc="A">A</button><button class="btn" data-pc="B">B</button>
+        <button class="btn" data-pc="C">C</button><button class="btn" data-pc="D">D</button>
+      </div>
+      <p class="note" id="pcNota"></p>
     </div>
   </div>
 </dialog>
@@ -2843,6 +2882,110 @@ function loadIcc() {
     $('iccNote').textContent = `✔ Perfil “${name}” activo al imprimir y descargar. En la impresora apaga su ajuste de color (ICM / “Sin corrección de color”) para no corregir dos veces.`;
   })().catch(err => { iccLut = null; $('iccNote').textContent = '⚠ ' + err.message; });
 }
+/* Hoja de prueba de color: 4 versiones de la misma carta para elegir el ajuste */
+const PC_VARIANTES = {
+  A: { nombre: 'Sin perfil (tal cual)', icc: false, intent: 0, boost: 0 },
+  B: { nombre: 'Perfil · fotos', icc: true, intent: 0, boost: 0 },
+  C: { nombre: 'Perfil · colores exactos', icc: true, intent: 1, boost: 0 },
+  D: { nombre: 'Perfil · fotos + avivar', icc: true, intent: 0, boost: 15 },
+};
+// El perfil elegido (o el de Color Make si se imprime "sin perfil"), en bruto, para armar sus tablas
+async function iccBuffer() {
+  const id = settings.icc === 'custom' ? 'custom' : 'colormake';
+  if (id === 'custom') { const c = await idb.get('kv', 'iccCustom'); if (c) return { buf: c.data, nombre: c.name }; }
+  await loadScript(ICC_BUILTIN.colormake.url, 'ICC_DATA', 'No se pudo cargar el perfil. Revisa tu conexión.');
+  const b64 = window.ICC_DATA && window.ICC_DATA.colormake;
+  if (!b64) throw new Error('No se pudo cargar el perfil. Revisa tu conexión.');
+  return { buf: Uint8Array.from(atob(b64), ch => ch.charCodeAt(0)).buffer, nombre: ICC_BUILTIN.colormake.name };
+}
+// La carta: colores básicos, tonos de piel, grises, degradado y (si hay) el diseño actual
+function cartaColor(wPx, hPx, diseno) {
+  const c = document.createElement('canvas'); c.width = wPx; c.height = hPx;
+  const x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, wPx, hPx);
+  const colores = ['#ff0000', '#00a651', '#0000ff', '#00aeef', '#ec008c', '#fff200', '#000000', '#f7941d', '#f49ac1', '#662d91',
+                   '#1b1464', '#006837', '#8b0000', '#f5cba7', '#e0ac69', '#8d5524'];
+  // El diseño ocupa a lo mucho un tercio del renglón; lo demás es para los colores
+  const disW = diseno ? Math.round(Math.min(hPx * 0.95 * diseno.width / diseno.height, wPx * 0.34)) : 0;
+  const disH = diseno ? Math.round(disW * diseno.height / diseno.width) : 0;
+  const area = wPx - (diseno ? disW + hPx * 0.08 : 0);
+  const cols = 8, sw = area / cols, sh = hPx * 0.3;
+  colores.forEach((col, i) => { x.fillStyle = col; x.fillRect((i % cols) * sw + 2, Math.floor(i / cols) * sh + 2, sw - 4, sh - 4); });
+  const gy = sh * 2 + 4, gh = hPx * 0.17;
+  for (let i = 0; i < 8; i++) { const v = Math.round(255 * i / 7); x.fillStyle = `rgb(${v},${v},${v})`; x.fillRect(i * sw + 2, gy, sw - 4, gh - 4); }
+  const g = x.createLinearGradient(0, 0, area, 0);
+  ['#ff0000', '#ffff00', '#00ff00', '#00ffff', '#0000ff', '#ff00ff', '#ff0000'].forEach((col, i, a) => g.addColorStop(i / (a.length - 1), col));
+  x.fillStyle = g; x.fillRect(2, gy + gh, area - 4, hPx - gy - gh - 2);
+  if (diseno) x.drawImage(diseno, wPx - disW, (hPx - disH) / 2, disW, disH);
+  return c;
+}
+async function hojaPrueba() {
+  const W = cm2px(PAPERS.a4.w), H = cm2px(PAPERS.a4.h), m = cm2px(0.8), fila = Math.floor((H - 2 * m) / 4);
+  const diseno = layers.length ? exportCanvas({ bleed: false, scale: Math.min(1, 900 / Math.max(PW, PH)) }) : null;
+  const tablas = {};
+  try {
+    const { buf, nombre } = await iccBuffer();
+    tablas.nombre = nombre;
+    tablas[0] = buildIccLut(parseIcc(buf, 0)); tablas[1] = buildIccLut(parseIcc(buf, 1));
+  } catch (e) { tablas.error = e.message; }
+  const hoja = document.createElement('canvas'); hoja.width = W; hoja.height = H;
+  const hx = hoja.getContext('2d'); hx.fillStyle = '#fff'; hx.fillRect(0, 0, W, H);
+  const ref = document.createElement('canvas'); ref.width = W; ref.height = H;
+  const rx = ref.getContext('2d'); rx.fillStyle = '#fff'; rx.fillRect(0, 0, W, H);
+  Object.entries(PC_VARIANTES).forEach(([k, v], i) => {
+    const y = m + i * fila, etiqueta = cm2px(1.4);
+    const carta = cartaColor(W - 2 * m - etiqueta, fila - cm2px(0.5), diseno);
+    rx.drawImage(carta, m + etiqueta, y);   // así se ve en pantalla: es la referencia
+    let impresa = carta;
+    if (v.boost) {
+      impresa = document.createElement('canvas'); impresa.width = carta.width; impresa.height = carta.height;
+      const ix = impresa.getContext('2d');
+      ix.filter = `saturate(${100 + v.boost * 1.6}%) contrast(${100 + v.boost * 0.6}%) brightness(${100 + v.boost * 0.25}%)`;
+      ix.drawImage(carta, 0, 0);
+    } else if (v.icc) { impresa = document.createElement('canvas'); impresa.width = carta.width; impresa.height = carta.height; impresa.getContext('2d').drawImage(carta, 0, 0); }
+    if (v.icc && tablas[v.intent]) applyIcc(impresa, tablas[v.intent]);
+    hx.drawImage(impresa, m + etiqueta, y);
+    for (const c of [hx, rx]) {
+      c.fillStyle = '#000'; c.font = `800 ${cm2px(0.9)}px Montserrat, sans-serif`; c.textBaseline = 'top';
+      c.fillText(k, m, y);
+      c.font = `600 ${cm2px(0.28)}px Montserrat, sans-serif`;
+      c.fillText(v.icc && !tablas[v.intent] ? 'sin perfil' : '', m, y + cm2px(1.1));
+    }
+  });
+  // Con espejo, la hoja se voltea completa para que las letras se lean en el producto
+  let out = hoja;
+  if ($('mirror').checked) {
+    out = document.createElement('canvas'); out.width = W; out.height = H;
+    const ox = out.getContext('2d'); ox.translate(W, 0); ox.scale(-1, 1); ox.drawImage(hoja, 0, 0);
+  }
+  return { hoja: out, ref, tablas };
+}
+let pcHoja = null;
+async function abrirPrueba() {
+  $('pcDlg').showModal();
+  $('pcNota').textContent = 'Preparando…';
+  const r = await hojaPrueba();
+  pcHoja = r.hoja;
+  const pv = $('pcPv'); pv.width = 520; pv.height = Math.round(520 * r.ref.height / r.ref.width);
+  pv.getContext('2d').drawImage(r.ref, 0, 0, pv.width, pv.height);
+  $('pcNota').textContent = r.tablas.error ? `⚠ ${r.tablas.error} Las filas B, C y D saldrán sin perfil.`
+    : `Perfil usado en B, C y D: ${r.tablas.nombre}.${$('mirror').checked ? ' La hoja va en espejo, como tus diseños.' : ''}`;
+}
+$('btnPruebaColor').onclick = () => busy(abrirPrueba);
+$('pcClose').onclick = () => $('pcDlg').close();
+$('pcPrint').onclick = () => printJob(async () => [await toPng(pcHoja)], PAPERS.a4.w, PAPERS.a4.h, 'Hoja de prueba de color');
+$('pcDownload').onclick = () => busy(async () => download(await toPng(pcHoja), 'hoja-de-prueba-de-color.png'));
+document.querySelectorAll('[data-pc]').forEach(b => b.onclick = () => {
+  const v = PC_VARIANTES[b.dataset.pc];
+  settings.printBoost = v.boost; $('printBoost').value = v.boost;
+  settings.icc = v.icc ? (settings.icc === 'custom' ? 'custom' : 'colormake') : '';
+  settings.iccIntent = v.intent;
+  $('iccSel').value = settings.icc; $('iccIntent').value = v.intent;
+  iccChanged();
+  toast(`Listo: tus impresiones usarán el ajuste ${b.dataset.pc} (${v.nombre}).`);
+  $('pcDlg').close();
+});
+
 // Antes de imprimir: espera el perfil y avisa si no se pudo usar
 async function iccOk() {
   await iccLoading;
