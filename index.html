@@ -635,6 +635,7 @@
       </div>
     </div>
     <div>
+      <label class="check" style="font-weight:600;margin:0 0 10px"><input type="checkbox" id="combMirror"> Imprimir en espejo</label>
       <div id="combList"></div>
       <select id="combAdd" style="margin-top:6px"></select>
       <div class="row r2" style="margin-top:6px">
@@ -3039,7 +3040,9 @@ function drawCombPage(placed) {
 
 async function updateComb() {
   if (!$('combDlg').open) return;   // se cerró mientras se preparaba
-  const mirror = $('sheetMirror').checked, paper = PAPERS[settings.paper];
+  // El espejo es el mismo ajuste de "Guardar" (no depende de haber abierto el editor de impresión)
+  const mirror = $('mirror').checked, paper = PAPERS[settings.paper];
+  $('combMirror').checked = mirror;
   // Mismos márgenes que el editor de impresión; las marcas de corte caben en una separación de 0.4 cm
   const gap = Math.max(+settings.gap || 0, settings.marks ? 0.4 : 0.2);
   const pieces = [];
@@ -3135,6 +3138,7 @@ $('combAdd').onchange = e => {
 };
 $('btnComb').onclick = openComb;
 $('combClose').onclick = () => $('combDlg').close();
+$('combMirror').onchange = e => { $('mirror').checked = $('sheetMirror').checked = e.target.checked; renderChecks($('checkList'), $('checkCard')); busy(updateComb); };
 $('combDlg').addEventListener('close', () => { comb.items = []; comb.pages = []; });
 
 /* Hoja de impresión: se van agregando diseños (por ejemplo, varias plumas distintas) y se imprimen juntos */
