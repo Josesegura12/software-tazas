@@ -3024,7 +3024,7 @@ function drawCombPage(placed) {
     x.restore();
     if (settings.marks) {
       // Esquinas de corte en la línea de corte de cada pieza (quedan en el espacio entre piezas)
-      const b = p.bleedCm, L = 0.25;
+      const b = p.bleedCm, L = Math.max(0.1, Math.min(0.25, (comb.gap || 0.4) / 2 - 0.05));
       const x0 = p.x + b, y0 = p.y + b, x1 = p.x + p.w - b, y1 = p.y + p.h - b;
       x.strokeStyle = '#555'; x.lineWidth = 2; x.beginPath();
       for (const [cx, cy, dx, dy] of [[x0, y0, -1, -1], [x1, y0, 1, -1], [x0, y1, -1, 1], [x1, y1, 1, 1]]) {
@@ -3040,7 +3040,8 @@ function drawCombPage(placed) {
 async function updateComb() {
   if (!$('combDlg').open) return;   // se cerró mientras se preparaba
   const mirror = $('sheetMirror').checked, paper = PAPERS[settings.paper];
-  const gap = Math.max(+settings.gap || 0, settings.marks ? 0.7 : 0.2);
+  // Mismos márgenes que el editor de impresión; las marcas de corte caben en una separación de 0.4 cm
+  const gap = Math.max(+settings.gap || 0, settings.marks ? 0.4 : 0.2);
   const pieces = [];
   for (const it of comb.items) {
     if (!it.canvas || it.mirror !== mirror || it.key !== printKey()) {
@@ -3054,10 +3055,14 @@ async function updateComb() {
   let best = null;
   for (const o of settings.orient === 'auto' ? ['v', 'h'] : [settings.orient]) {
     const W = o === 'v' ? paper.w : paper.h, H = o === 'v' ? paper.h : paper.w;
-    const pages = packPieces(pieces, W, H, 0.5, gap);
+    const pages = packPieces(pieces, W, H, 0.4, gap);
     if (pages && (!best || pages.length < best.pages.length)) best = { pages, W, H, o };
+    // Casi a la orilla (impresión sin bordes) si así se ahorra una hoja, como en el editor de impresión
+    const justo = packPieces(pieces, W, H, 0, Math.min(gap, 0.2));
+    if (justo && (!best || justo.length < best.pages.length)) best = { pages: justo, W, H, o, tight: true };
   }
   comb.pages = best ? best.pages : [];
+  comb.gap = best && best.tight ? Math.min(gap, 0.2) : gap;
   if (best) { comb.W = best.W; comb.H = best.H; }
   comb.page = Math.min(comb.page, Math.max(0, comb.pages.length - 1));
   renderCombList();
@@ -3069,7 +3074,8 @@ async function updateComb() {
   const page = drawCombPage(comb.pages[comb.page]);
   pv.width = 620; pv.height = Math.round(620 * page.height / page.width);
   pv.getContext('2d').drawImage(page, 0, 0, pv.width, pv.height);
-  info.textContent = `${pieces.length} piezas en ${comb.pages.length} hoja${comb.pages.length > 1 ? 's' : ''} ${paper.name} ${best.o === 'v' ? 'vertical' : 'horizontal'}.`;
+  info.textContent = `${pieces.length} piezas en ${comb.pages.length} hoja${comb.pages.length > 1 ? 's' : ''} ${paper.name} ${best.o === 'v' ? 'vertical' : 'horizontal'}.`
+    + (best.tight ? ' Va casi a la orilla: activa "impresión sin bordes" en tu impresora.' : '');
   $('combNav').hidden = comb.pages.length < 2;
   $('combPageInfo').textContent = `Hoja ${comb.page + 1} de ${comb.pages.length}`;
   $('combPrint').disabled = $('combDownload').disabled = !pieces.length;
